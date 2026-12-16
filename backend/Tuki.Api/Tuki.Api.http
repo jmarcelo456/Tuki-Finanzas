@@ -1,0 +1,6 @@
+@Tuki.Api_HostAddress = http://localhost:5240
+
+GET {{Tuki.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

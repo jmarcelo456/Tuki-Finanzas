@@ -1,67 +1,62 @@
 // lib/cubits/movimiento_cubit.dart
+import 'dart:async';
+
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:uuid/uuid.dart';
 
 import 'movimiento_state.dart';
-import '../models/movimiento.dart';
-import '../data/database_helper.dart';
+import '../data/database.dart';
+import '../data/sync_engine.dart';
 
 class MovimientoCubit extends Cubit<MovimientoState> {
-  final DatabaseHelper _dbHelper = DatabaseHelper();
+  final AppDatabase db;
+  final SyncEngine syncEngine;
   final _uuid = const Uuid();
+  StreamSubscription<List<Movimiento>>? _sub;
 
-  MovimientoCubit() : super(const MovimientoState());
+  MovimientoCubit(this.db, this.syncEngine)
+    : super(const MovimientoState(isLoading: true)) {
+    _sub = db.watchActivos().listen(
+      (lista) => emit(
+        state.copyWith(movimientos: lista, isLoading: false, clearError: true),
+      ),
+      onError: (e) =>
+          emit(state.copyWith(isLoading: false, errorMessage: e.toString())),
+    );
+  }
 
-  // 1. EVENTO: Cargar movimientos (READ)
-  Future<void> cargarMovimientos() async {
-    emit(state.copyWith(isLoading: true));
+  Future<void> agregarMovimiento(
+    String descripcion,
+    double monto,
+    String tipo,
+  ) => db.insertar(_uuid.v4(), descripcion, monto, tipo, 'cuenta_1');
+
+  Future<void> editarMovimiento(
+    String id,
+    String descripcion,
+    double monto,
+    String tipo,
+  ) => db.editar(id, descripcion, monto, tipo);
+
+  Future<void> eliminarMovimiento(String id) => db.eliminar(id);
+
+  /// Devuelve el mensaje a mostrar en un SnackBar
+  Future<String> sincronizar() async {
+    if (state.isSyncing) return 'Sincronización en curso...';
+    emit(state.copyWith(isSyncing: true));
     try {
-      final movimientos = await _dbHelper.obtenerMovimientos();
-      emit(state.copyWith(movimientos: movimientos, isLoading: false));
-    } catch (e) {
-      emit(state.copyWith(isLoading: false, errorMessage: e.toString()));
+      final resumen = await syncEngine.synchronize();
+      return 'Sincronizado ✅ $resumen';
+    } catch (_) {
+      return 'Sin conexión con el servidor. Tus datos siguen guardados 🟡';
+    } finally {
+      emit(state.copyWith(isSyncing: false));
     }
   }
 
-  // 2. EVENTO: Agregar movimiento (CREATE)
-  Future<void> agregarMovimiento(String descripcion, double monto, String tipo) async {
-    emit(state.copyWith(isLoading: true));
-    try {
-      final nuevoMovimiento = Movimiento(
-        id: _uuid.v4(), // Genera un ID único
-        descripcion: descripcion,
-        monto: monto,
-        tipo: tipo,
-        cuentaId: 'cuenta_1', // Por defecto
-        estadoSync: 'PENDIENTE', // <--- CLAVE OFFLINE-FIRST
-        fechaActualizacion: DateTime.now().toIso8601String(),
-      );
-
-      await _dbHelper.insertarMovimiento(nuevoMovimiento);
-      await cargarMovimientos(); // Recarga la lista automáticamente
-    } catch (e) {
-      emit(state.copyWith(isLoading: false, errorMessage: e.toString()));
-    }
-  }
-
-  // 3. EVENTO: Eliminar movimiento (DELETE)
-  Future<void> eliminarMovimiento(String id) async {
-    try {
-      await _dbHelper.eliminarMovimiento(id);
-      await cargarMovimientos(); // Recarga la lista
-    } catch (e) {
-      emit(state.copyWith(errorMessage: e.toString()));
-    }
-  }
-
-    // EVENTO: Sincronizar movimientos simulando recuperación de internet
-  Future<void> sincronizarMovimientos() async {
-    emit(state.copyWith(isLoading: true));
-    try {
-      await _dbHelper.sincronizarTodo();
-      await cargarMovimientos(); // Recarga la lista para mostrar el cambio en la UI
-    } catch (e) {
-      emit(state.copyWith(isLoading: false, errorMessage: e.toString()));
-    }
+  @override
+  Future<void> close() {
+    _sub?.cancel();
+    return super.close();
   }
 }
